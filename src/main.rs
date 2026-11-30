@@ -2,11 +2,13 @@
 
 mod config;
 mod display;
+mod i18n;
 mod theme;
 mod tray;
 
 use config::{set_autostart, AppConfig, ThemeMode};
 use display::{apply_display_mode, enumerate_monitors, BrightnessWorker, DisplayMode, MonitorInfo};
+use i18n::{Language, Strings};
 use egui::{
     Align, Color32, ComboBox, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
     Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
@@ -55,17 +57,42 @@ struct LumiTrayApp {
     status_toast: Option<(String, Instant)>,
     last_window_height: f32,
     has_initialized_visibility: bool,
+    keep_open: bool,
 }
 
 impl LumiTrayApp {
     fn new(cc: &eframe::CreationContext<'_>, start_minimized_arg: bool) -> Self {
         install_windows_font(&cc.egui_ctx);
 
-        let config = AppConfig::load();
+        let mut config = AppConfig::load();
+        let args: Vec<String> = std::env::args().collect();
+        let mut initial_view = ActiveView::Monitors;
+        for w in args.windows(2) {
+            match w[0].as_str() {
+                "--theme" => match w[1].as_str() {
+                    "light" => config.theme = ThemeMode::Light,
+                    "dark" => config.theme = ThemeMode::Dark,
+                    _ => {}
+                },
+                "--lang" => match w[1].as_str() {
+                    "en" => config.language = Language::En,
+                    "ru" => config.language = Language::Ru,
+                    _ => {}
+                },
+                "--view" => {
+                    if w[1] == "settings" {
+                        initial_view = ActiveView::Settings;
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let monitors = enumerate_monitors(config.software_gamma_fallback);
         let master_brightness = compute_master_brightness(&monitors, config.brightness_step);
 
-        let should_start_hidden = start_minimized_arg || config.start_minimized;
+        let keep_open = args.iter().any(|a| a == "--keep-open");
+        let should_start_hidden = !keep_open && (start_minimized_arg || config.start_minimized);
         let hwnd_shared = Arc::new(AtomicIsize::new(find_app_hwnd()));
 
         let (tx, rx) = mpsc::channel();
@@ -82,17 +109,22 @@ impl LumiTrayApp {
             hwnd_shared,
             last_shown: Instant::now(),
             last_hidden: Instant::now() - Duration::from_secs(10),
-            view: ActiveView::Monitors,
+            view: initial_view,
             pending_revert: None,
             status_toast: None,
-            last_window_height: 320.0,
+            last_window_height: 360.0,
             has_initialized_visibility: false,
+            keep_open,
         }
+    }
+
+    fn s(&self) -> &'static Strings {
+        Strings::for_lang(self.config.language)
     }
 
     fn desired_height(&self) -> f32 {
         match self.view {
-            ActiveView::Settings => 390.0,
+            ActiveView::Settings => 425.0,
             ActiveView::Monitors => {
                 let header = 92.0;
                 let per_monitor = 122.0;
@@ -141,7 +173,8 @@ impl LumiTrayApp {
         self.monitors = enumerate_monitors(self.config.software_gamma_fallback);
         self.master_brightness =
             compute_master_brightness(&self.monitors, self.config.brightness_step);
-        self.set_toast("Список мониторов обновлён");
+        let msg = self.s().toast_refreshed;
+        self.set_toast(msg);
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
@@ -205,16 +238,22 @@ impl LumiTrayApp {
                         deadline: Instant::now() + Duration::from_secs(15),
                     });
                 } else {
+                    let s = self.s();
                     self.set_toast(format!(
-                        "Применено: {}×{} @ {} Гц",
-                        new_mode.width, new_mode.height, new_mode.refresh_hz
+                        "{} {}×{} @ {} {}",
+                        s.toast_applied_prefix,
+                        new_mode.width,
+                        new_mode.height,
+                        new_mode.refresh_hz,
+                        s.hz_unit
                     ));
                 }
                 // Re-anchor popup inside new screen bounds so it never gets pushed off-screen
                 self.show_popup(ctx);
             }
             Err(e) => {
-                self.set_toast(format!("Ошибка: {e}"));
+                let prefix = self.s().toast_error_prefix;
+                self.set_toast(format!("{prefix} {e}"));
             }
         }
     }
@@ -223,7 +262,8 @@ impl LumiTrayApp {
         if let Some(pending) = self.pending_revert.take() {
             let all_devs = self.all_device_names();
             let _ = apply_display_mode(&pending.device_name, pending.applied_mode, &all_devs, true);
-            self.set_toast("Настройки экрана сохранены");
+            let msg = self.s().toast_saved;
+            self.set_toast(msg);
         }
     }
 
@@ -240,7 +280,8 @@ impl LumiTrayApp {
                 {
                     mon.current_mode = pending.previous_mode;
                 }
-                self.set_toast("Предыдущий режим экрана восстановлен");
+                let msg = self.s().toast_reverted;
+                self.set_toast(msg);
                 if let Some(ctx) = ctx {
                     if self.visible {
                         self.show_popup(ctx);
@@ -322,6 +363,7 @@ impl eframe::App for LumiTrayApp {
 
         // Auto-hide flyout when user clicks outside (like EarTrumpet), unless confirming mode revert
         if self.visible
+            && !self.keep_open
             && self.pending_revert.is_none()
             && self.last_shown.elapsed() > Duration::from_millis(300)
         {
@@ -369,10 +411,11 @@ impl eframe::App for LumiTrayApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         // Header title row + quick actions
+                        let s = self.s();
                         ui.horizontal(|ui| {
                             let title = match self.view {
-                                ActiveView::Monitors => "Яркость и экраны",
-                                ActiveView::Settings => "Настройки LumiTray",
+                                ActiveView::Monitors => s.title_monitors,
+                                ActiveView::Settings => s.title_settings,
                             };
                             ui.label(
                                 RichText::new(title)
@@ -384,9 +427,9 @@ impl eframe::App for LumiTrayApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // Settings / Back button
                                 let settings_tip = if self.view == ActiveView::Settings {
-                                    "Назад к экранам"
+                                    s.tip_back
                                 } else {
-                                    "Настройки"
+                                    s.tip_settings
                                 };
                                 if header_icon_button(ui, settings_tip, palette, |p, rect, col| {
                                     if self.view == ActiveView::Settings {
@@ -405,8 +448,8 @@ impl eframe::App for LumiTrayApp {
 
                                 // Theme toggle button
                                 let theme_tip = match self.config.theme {
-                                    ThemeMode::Dark => "Светлая тема",
-                                    ThemeMode::Light => "Тёмная тема",
+                                    ThemeMode::Dark => s.tip_light_theme,
+                                    ThemeMode::Light => s.tip_dark_theme,
                                 };
                                 if header_icon_button(ui, theme_tip, palette, |p, rect, col| {
                                     match self.config.theme {
@@ -426,7 +469,7 @@ impl eframe::App for LumiTrayApp {
                                 // Refresh monitors button
                                 if header_icon_button(
                                     ui,
-                                    "Обновить список мониторов",
+                                    s.tip_refresh,
                                     palette,
                                     draw_refresh_icon,
                                 )
@@ -483,6 +526,7 @@ impl eframe::App for LumiTrayApp {
 
 impl LumiTrayApp {
     fn ui_monitors_view(&mut self, ui: &mut Ui, palette: theme::Palette) {
+        let s = self.s();
         // Pending display mode confirmation banner
         if let Some(pending) = &self.pending_revert {
             let secs = pending
@@ -499,16 +543,21 @@ impl LumiTrayApp {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!("Сохранить режим? Откат через {}с", secs + 1))
-                                .size(12.5)
-                                .strong()
-                                .color(palette.warning_text),
+                            RichText::new(format!(
+                                "{} {}{}",
+                                s.confirm_keep_prefix,
+                                secs + 1,
+                                s.sec_unit
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(palette.warning_text),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Отменить").clicked() {
+                            if ui.button(s.btn_revert).clicked() {
                                 revert = true;
                             }
-                            if ui.button("Сохранить").clicked() {
+                            if ui.button(s.btn_keep).clicked() {
                                 keep = true;
                             }
                         });
@@ -532,7 +581,7 @@ impl LumiTrayApp {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(20.0);
                                 ui.label(
-                                    RichText::new("Мониторы не найдены")
+                                    RichText::new(s.no_monitors)
                                         .size(14.0)
                                         .color(palette.muted),
                                 );
@@ -569,7 +618,7 @@ impl LumiTrayApp {
                                         );
 
                                         let label = if mon.is_primary {
-                                            format!("{} (Основной)", mon.friendly_name)
+                                            format!("{} {}", mon.friendly_name, s.primary_suffix)
                                         } else {
                                             mon.friendly_name.clone()
                                         };
@@ -581,17 +630,22 @@ impl LumiTrayApp {
                                         );
 
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let badge_text = if mon.brightness_method
+                                                == display::BrightnessMethod::Unavailable
+                                            {
+                                                s.badge_na
+                                            } else {
+                                                mon.brightness_method.badge()
+                                            };
                                             Frame::NONE
                                                 .fill(palette.badge_bg)
                                                 .corner_radius(CornerRadius::same(4))
                                                 .inner_margin(Margin::symmetric(5, 1))
                                                 .show(ui, |ui| {
                                                     ui.label(
-                                                        RichText::new(
-                                                            mon.brightness_method.badge(),
-                                                        )
-                                                        .size(10.5)
-                                                        .color(palette.muted),
+                                                        RichText::new(badge_text)
+                                                            .size(10.5)
+                                                            .color(palette.muted),
                                                     );
                                                 });
                                         });
@@ -646,13 +700,13 @@ impl LumiTrayApp {
                                         let cur_hz = mon.current_mode.refresh_hz;
 
                                         ui.label(
-                                            RichText::new("Экран:")
+                                            RichText::new(s.label_screen)
                                                 .size(11.5)
                                                 .color(palette.muted),
                                         );
 
                                         ComboBox::from_id_salt(format!("res_{}", mon.id))
-                                            .width(128.0)
+                                            .width(126.0)
                                             .selected_text(cur_res.label())
                                             .show_ui(ui, |ui| {
                                                 for &res in &mon.resolutions_desc {
@@ -687,7 +741,7 @@ impl LumiTrayApp {
                                         ui.add_space(6.0);
 
                                         ui.label(
-                                            RichText::new("Гц:")
+                                            RichText::new(s.label_hz)
                                                 .size(11.5)
                                                 .color(palette.muted),
                                         );
@@ -695,14 +749,14 @@ impl LumiTrayApp {
                                         let rates = mon.available_hz_for_current_res();
                                         ComboBox::from_id_salt(format!("hz_{}", mon.id))
                                             .width(78.0)
-                                            .selected_text(format!("{} Гц", cur_hz))
+                                            .selected_text(format!("{} {}", cur_hz, s.hz_unit))
                                             .show_ui(ui, |ui| {
                                                 for &hz in &rates {
                                                     let selected = hz == cur_hz;
                                                     if ui
                                                         .selectable_label(
                                                             selected,
-                                                            format!("{} Гц", hz),
+                                                            format!("{} {}", hz, s.hz_unit),
                                                         )
                                                         .clicked()
                                                         && !selected
@@ -742,24 +796,48 @@ impl LumiTrayApp {
     }
 
     fn ui_settings_view(&mut self, ui: &mut Ui, palette: theme::Palette) {
+        let s = self.s();
         Frame::NONE
             .inner_margin(Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                // Theme selector
+                // Language selector (RU / EN)
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Тема оформления").size(13.0).color(palette.text));
+                    ui.label(RichText::new(s.setting_language).size(13.0).color(palette.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .selectable_label(self.config.theme == ThemeMode::Light, "Светлая")
+                            .selectable_label(self.config.language == Language::En, "English")
+                            .clicked()
+                        {
+                            self.config.language = Language::En;
+                            self.config.save();
+                        }
+                        if ui
+                            .selectable_label(self.config.language == Language::Ru, "Русский")
+                            .clicked()
+                        {
+                            self.config.language = Language::Ru;
+                            self.config.save();
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+
+                // Theme selector
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(s.setting_theme).size(13.0).color(palette.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .selectable_label(self.config.theme == ThemeMode::Light, s.theme_light)
                             .clicked()
                         {
                             self.config.theme = ThemeMode::Light;
                             self.config.save();
                         }
                         if ui
-                            .selectable_label(self.config.theme == ThemeMode::Dark, "Тёмная")
+                            .selectable_label(self.config.theme == ThemeMode::Dark, s.theme_dark)
                             .clicked()
                         {
                             self.config.theme = ThemeMode::Dark;
@@ -774,7 +852,7 @@ impl LumiTrayApp {
 
                 // Step selector
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Шаг яркости").size(13.0).color(palette.text));
+                    ui.label(RichText::new(s.setting_step).size(13.0).color(palette.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for step in [10u32, 5, 1] {
                             if ui
@@ -795,18 +873,15 @@ impl LumiTrayApp {
 
                 // Autostart checkbox
                 let mut autostart = self.config.autostart;
-                if ui
-                    .checkbox(&mut autostart, "Запускать вместе с Windows (автозапуск)")
-                    .changed()
-                {
+                if ui.checkbox(&mut autostart, s.setting_autostart).changed() {
                     match set_autostart(autostart) {
                         Ok(()) => {
                             self.config.autostart = autostart;
                             self.config.save();
                             self.set_toast(if autostart {
-                                "Добавлено в автозапуск Windows"
+                                s.toast_autostart_on
                             } else {
-                                "Удалено из автозапуска Windows"
+                                s.toast_autostart_off
                             });
                         }
                         Err(e) => {
@@ -817,10 +892,7 @@ impl LumiTrayApp {
 
                 // Start minimized
                 if ui
-                    .checkbox(
-                        &mut self.config.start_minimized,
-                        "Запускать свёрнутым в системный трей",
-                    )
+                    .checkbox(&mut self.config.start_minimized, s.setting_start_minimized)
                     .changed()
                 {
                     self.config.save();
@@ -830,7 +902,7 @@ impl LumiTrayApp {
                 if ui
                     .checkbox(
                         &mut self.config.confirm_display_change,
-                        "Подтверждать смену разрешения и Гц (автооткат 15с)",
+                        s.setting_confirm_mode,
                     )
                     .changed()
                 {
@@ -841,7 +913,7 @@ impl LumiTrayApp {
                 if ui
                     .checkbox(
                         &mut self.config.sync_master_relative,
-                        "Общая яркость сохраняет разницу между экранами",
+                        s.setting_relative_master,
                     )
                     .changed()
                 {
@@ -852,7 +924,7 @@ impl LumiTrayApp {
                 if ui
                     .checkbox(
                         &mut self.config.software_gamma_fallback,
-                        "Программная яркость (если монитор без DDC/CI)",
+                        s.setting_soft_gamma,
                     )
                     .changed()
                 {
@@ -870,12 +942,12 @@ impl LumiTrayApp {
                 ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
-                    if ui.button("Обновить мониторы").clicked() {
+                    if ui.button(s.btn_refresh_monitors).clicked() {
                         self.refresh_monitors();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .button(RichText::new("Выход").color(Color32::from_rgb(235, 95, 95)))
+                            .button(RichText::new(s.btn_quit).color(Color32::from_rgb(235, 95, 95)))
                             .clicked()
                         {
                             ui.ctx().send_viewport_cmd(ViewportCommand::Close);

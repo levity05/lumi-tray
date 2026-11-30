@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -26,6 +27,7 @@ impl Default for ThemeMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub language: Language,
     pub theme: ThemeMode,
     pub brightness_step: u32,
     pub start_minimized: bool,
@@ -38,6 +40,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: Language::Ru,
             theme: ThemeMode::Dark,
             brightness_step: 5,
             start_minimized: false,

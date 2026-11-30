@@ -21,8 +21,6 @@
 
 ## 📸 Screenshots
 
-> Upload your screenshots to `docs/screenshots/` (`dark.png`, `light.png`, `settings.png`) — they will automatically appear here.
-
 | Dark Theme | Light Theme | Settings |
 | :---: | :---: | :---: |
 | ![Dark Theme](docs/screenshots/dark.png) | ![Light Theme](docs/screenshots/light.png) | ![Settings](docs/screenshots/settings.png) |
