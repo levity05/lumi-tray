@@ -2,6 +2,8 @@
 name = "lumi-tray"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/levity05/lumi-tray"
 description = "Lightweight Windows tray utility for monitor brightness, resolution, and refresh rate control"
 
 [dependencies]
