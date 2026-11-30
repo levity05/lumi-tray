@@ -485,18 +485,31 @@ pub fn apply_display_mode(
             return Err(format!("Режим не поддерживается драйвером ({:?})", test_res));
         }
 
-        let base_flags = if persist_to_registry {
-            CDS_UPDATEREGISTRY | CDS_NORESET
-        } else {
-            CDS_NORESET
-        };
+        // Note: Windows requires CDS_UPDATEREGISTRY whenever CDS_NORESET is set
+        // (passing CDS_NORESET alone returns DISP_CHANGE_BADFLAGS / -4).
+        if !persist_to_registry {
+            let res = ChangeDisplaySettingsExW(
+                PCWSTR(wide.as_ptr()),
+                Some(&dm),
+                None,
+                CDS_TYPE(0),
+                None,
+            );
+            return if res == DISP_CHANGE_SUCCESSFUL {
+                Ok(())
+            } else {
+                Err(format!("Windows вернула код ошибки {:?}", res))
+            };
+        }
+
+        let stage_flags = CDS_UPDATEREGISTRY | CDS_NORESET;
 
         // Step 2: Stage target monitor change
         let stage_res = ChangeDisplaySettingsExW(
             PCWSTR(wide.as_ptr()),
             Some(&dm),
             None,
-            base_flags,
+            stage_flags,
             None,
         );
         if stage_res != DISP_CHANGE_SUCCESSFUL {
@@ -529,7 +542,7 @@ pub fn apply_display_mode(
                             PCWSTR(other_wide.as_ptr()),
                             Some(&odm),
                             None,
-                            base_flags,
+                            stage_flags,
                             None,
                         );
                     }
